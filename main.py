@@ -1,4 +1,5 @@
 import argparse
+import sys
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -14,16 +15,16 @@ def parse_args():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 使用示例:
-  # 基础 AMP 训练 (MLP)
+  # 基础训练 (默认启用 AMP，无 CUDA 时自动回退到 FP32)
   python main.py
   
-  # 对比实验 (AMP vs FP32)
+  # 对比实验 (仅 CUDA 可用，对比 AMP vs FP32 的显存和耗时)
   python main.py --compare
   
   # 使用 Transformer 模型
   python main.py --model transformer
   
-  # 纯 FP32 训练 (禁用 AMP)
+  # 强制纯 FP32 训练
   python main.py --no-amp
         """
     )
@@ -66,14 +67,14 @@ def parse_args():
     parser.add_argument(
         "--compare", 
         action="store_true",
-        help="运行对比实验: AMP vs FP32 (耗时和显存)"
+        help="运行对比实验: AMP vs FP32 (仅 CUDA 可用)"
     )
     
     parser.add_argument(
         "--grad-clip", 
         type=float, 
         default=1.0,
-        help="梯度裁剪阈值 (默认: 1.0，None 表示禁用)"
+        help="梯度裁剪阈值 (默认: 1.0)"
     )
     
     parser.add_argument(
@@ -90,9 +91,12 @@ def main():
     args = parse_args()
     
     torch.manual_seed(args.seed)
-    torch.cuda.manual_seed_all(args.seed)
     
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    has_cuda = torch.cuda.is_available()
+    device = torch.device("cuda" if has_cuda else "cpu")
+    
+    if has_cuda:
+        torch.cuda.manual_seed_all(args.seed)
     
     print("="*60)
     print("PyTorch 混合精度训练示例")
@@ -104,13 +108,38 @@ def main():
     print(f"学习率: {args.lr}")
     
     if args.compare:
-        print(f"模式: 对比实验 (AMP vs FP32)")
+        if not has_cuda:
+            print(f"模式: 对比实验 (请求)")
+        else:
+            print(f"模式: 对比实验 (AMP vs FP32)")
     else:
-        print(f"AMP: {'禁用 (FP32)' if args.no_amp else '启用'}")
+        if args.no_amp:
+            print(f"AMP: 禁用 (纯 FP32)")
+        elif has_cuda:
+            print(f"AMP: 启用 (FP16/FP32 混合)")
+        else:
+            print(f"AMP: 不可用 (无 CUDA，自动使用 FP32)")
     print("="*60)
     
-    if not torch.cuda.is_available():
-        print("\n警告: 未检测到 GPU，将在 CPU 上运行（AMP 仅在 CUDA 上有效）")
+    if args.compare and not has_cuda:
+        print("\n" + "="*60)
+        print("✗ 无法执行对比实验")
+        print("="*60)
+        print("\n原因：未检测到 CUDA 设备。")
+        print("\n对比实验依赖以下 CUDA 专有特性：")
+        print("  1. AMP (autocast + GradScaler) - 仅 CUDA 支持")
+        print("  2. 显存统计 (max_memory_allocated) - 仅 CUDA 支持")
+        print("\n可选项：")
+        print("  1. 在有 GPU 的环境中重新运行以体验完整功能")
+        print("  2. 移除 --compare 参数，在 CPU 上进行纯 FP32 训练")
+        print("="*60 + "\n")
+        sys.exit(1)
+    
+    if not has_cuda:
+        print("\nℹ  提示：当前在 CPU 上运行，部分功能受限：")
+        print("   - AMP 自动禁用，仅支持 FP32 训练")
+        print("   - 显存统计不可用")
+        print("   - 对比实验 (--compare) 不可用\n")
     
     dataloader = get_dataloader(
         model_type=args.model,
@@ -140,7 +169,7 @@ def main():
         optimizer = optimizer_factory(model)
         criterion = nn.CrossEntropyLoss()
         
-        use_amp = not args.no_amp and torch.cuda.is_available()
+        use_amp = not args.no_amp and has_cuda
         
         trainer = Trainer(
             model=model,
@@ -151,7 +180,11 @@ def main():
             grad_clip=args.grad_clip
         )
         
-        print(f"\n开始训练... (模式: {'AMP' if use_amp else 'FP32'})")
+        if has_cuda:
+            mode_str = "AMP" if use_amp else "FP32"
+        else:
+            mode_str = "FP32 (CPU)"
+        print(f"开始训练... (模式: {mode_str})\n")
         
         metrics = trainer.train_epoch(
             dataloader=dataloader,
@@ -169,7 +202,12 @@ def main():
         print("="*60)
         print(f"平均 Loss: {avg_loss:.4f}")
         print(f"平均每步耗时: {avg_time:.3f}s")
-        print(f"峰值显存: {max_memory:.2f}GB")
+        
+        if has_cuda:
+            print(f"峰值显存: {max_memory:.2f}GB")
+        else:
+            print(f"峰值显存: N/A (CPU 模式)")
+        
         print(f"初始 Loss: {metrics[0].loss:.4f}")
         print(f"最终 Loss: {metrics[-1].loss:.4f}")
         
