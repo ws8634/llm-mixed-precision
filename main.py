@@ -1,0 +1,183 @@
+import argparse
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+from models import get_model
+from data import get_dataloader
+from trainer import Trainer, run_comparison
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="PyTorch 混合精度训练示例",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+使用示例:
+  # 基础 AMP 训练 (MLP)
+  python main.py
+  
+  # 对比实验 (AMP vs FP32)
+  python main.py --compare
+  
+  # 使用 Transformer 模型
+  python main.py --model transformer
+  
+  # 纯 FP32 训练 (禁用 AMP)
+  python main.py --no-amp
+        """
+    )
+    
+    parser.add_argument(
+        "--model", 
+        type=str, 
+        default="mlp", 
+        choices=["mlp", "transformer"],
+        help="模型类型: mlp 或 transformer (默认: mlp)"
+    )
+    
+    parser.add_argument(
+        "--batch-size", 
+        type=int, 
+        default=64,
+        help="批次大小 (默认: 64)"
+    )
+    
+    parser.add_argument(
+        "--steps", 
+        type=int, 
+        default=100,
+        help="训练步数 (默认: 100)"
+    )
+    
+    parser.add_argument(
+        "--lr", 
+        type=float, 
+        default=1e-3,
+        help="学习率 (默认: 1e-3)"
+    )
+    
+    parser.add_argument(
+        "--no-amp", 
+        action="store_true",
+        help="禁用 AMP，使用纯 FP32 训练"
+    )
+    
+    parser.add_argument(
+        "--compare", 
+        action="store_true",
+        help="运行对比实验: AMP vs FP32 (耗时和显存)"
+    )
+    
+    parser.add_argument(
+        "--grad-clip", 
+        type=float, 
+        default=1.0,
+        help="梯度裁剪阈值 (默认: 1.0，None 表示禁用)"
+    )
+    
+    parser.add_argument(
+        "--seed", 
+        type=int, 
+        default=42,
+        help="随机种子 (默认: 42)"
+    )
+    
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
+    
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    
+    print("="*60)
+    print("PyTorch 混合精度训练示例")
+    print("="*60)
+    print(f"设备: {device}")
+    print(f"模型: {args.model}")
+    print(f"批次大小: {args.batch_size}")
+    print(f"训练步数: {args.steps}")
+    print(f"学习率: {args.lr}")
+    
+    if args.compare:
+        print(f"模式: 对比实验 (AMP vs FP32)")
+    else:
+        print(f"AMP: {'禁用 (FP32)' if args.no_amp else '启用'}")
+    print("="*60)
+    
+    if not torch.cuda.is_available():
+        print("\n警告: 未检测到 GPU，将在 CPU 上运行（AMP 仅在 CUDA 上有效）")
+    
+    dataloader = get_dataloader(
+        model_type=args.model,
+        batch_size=args.batch_size,
+        num_samples=args.batch_size * args.steps * 2,
+        seed=args.seed
+    )
+    
+    def model_factory():
+        return get_model(model_type=args.model)
+    
+    def optimizer_factory(model):
+        return optim.AdamW(model.parameters(), lr=args.lr)
+    
+    if args.compare:
+        run_comparison(
+            model_factory=model_factory,
+            optimizer_factory=optimizer_factory,
+            dataloader=dataloader,
+            model_type=args.model,
+            device=device,
+            steps=args.steps,
+            grad_clip=args.grad_clip
+        )
+    else:
+        model = model_factory()
+        optimizer = optimizer_factory(model)
+        criterion = nn.CrossEntropyLoss()
+        
+        use_amp = not args.no_amp and torch.cuda.is_available()
+        
+        trainer = Trainer(
+            model=model,
+            optimizer=optimizer,
+            criterion=criterion,
+            device=device,
+            use_amp=use_amp,
+            grad_clip=args.grad_clip
+        )
+        
+        print(f"\n开始训练... (模式: {'AMP' if use_amp else 'FP32'})")
+        
+        metrics = trainer.train_epoch(
+            dataloader=dataloader,
+            model_type=args.model,
+            max_steps=args.steps,
+            log_every=10
+        )
+        
+        avg_loss = sum(m.loss for m in metrics) / len(metrics)
+        avg_time = sum(m.step_time for m in metrics) / len(metrics)
+        max_memory = max(m.memory_allocated for m in metrics)
+        
+        print("\n" + "="*60)
+        print("训练完成汇总")
+        print("="*60)
+        print(f"平均 Loss: {avg_loss:.4f}")
+        print(f"平均每步耗时: {avg_time:.3f}s")
+        print(f"峰值显存: {max_memory:.2f}GB")
+        print(f"初始 Loss: {metrics[0].loss:.4f}")
+        print(f"最终 Loss: {metrics[-1].loss:.4f}")
+        
+        if metrics[-1].loss < metrics[0].loss:
+            print(f"\n✓ Loss 下降，训练有效！")
+        else:
+            print(f"\n⚠ Loss 未明显下降，可能需要调整学习率或增加步数")
+
+
+if __name__ == "__main__":
+    main()
