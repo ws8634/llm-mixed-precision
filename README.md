@@ -15,3 +15,90 @@
 - 训练速度优化
 - 多卡分布式训练
 - 消费级 GPU 训练
+
+---
+
+## 快速开始
+
+### 安装依赖
+
+```bash
+pip install -r requirements.txt
+```
+
+### 运行训练
+
+```bash
+# 基础 AMP 训练 (默认 MLP 模型)
+python main.py
+
+# 使用 Transformer 模型
+python main.py --model transformer
+
+# 纯 FP32 训练 (禁用 AMP)
+python main.py --no-amp
+
+# 运行对比实验 (AMP vs FP32，对比显存和耗时)
+python main.py --compare
+```
+
+### 常用参数
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `--model` | `mlp` | 模型类型: `mlp` 或 `transformer` |
+| `--batch-size` | `64` | 批次大小 |
+| `--steps` | `100` | 训练步数 |
+| `--lr` | `1e-3` | 学习率 |
+| `--no-amp` | - | 禁用 AMP，使用纯 FP32 |
+| `--compare` | - | 运行 AMP vs FP32 对比实验 |
+| `--grad-clip` | `1.0` | 梯度裁剪阈值 |
+| `--seed` | `42` | 随机种子 |
+
+---
+
+## 项目结构
+
+```
+.
+├── README.md           # 本文档
+├── requirements.txt    # 依赖
+├── main.py             # 入口脚本
+├── models.py           # 模型定义 (MLP, Transformer)
+├── data.py             # 合成数据加载器
+└── trainer.py          # 训练器 (AMP + GradScaler)
+```
+
+---
+
+## 关键实现要点
+
+### AMP 训练流程
+
+```
+autocast 前向 → 缩放损失 → 反向传播 → 反缩放梯度(可选裁剪) → scaler.step() → scaler.update()
+```
+
+详见 `trainer.py:train_step_mlp` 中的注释说明。
+
+### GradScaler 作用
+
+FP16 的数值范围有限，容易发生梯度下溢。GradScaler 通过：
+1. 前向/反向传播时缩放损失
+2. 优化器更新前反缩放梯度
+3. 自动调整缩放因子
+
+有效防止训练不稳定。
+
+---
+
+## 预期输出
+
+运行 `python main.py` 后，你将看到：
+- 每 10 步打印一次 Loss、准确率、耗时、显存
+- 最终汇总平均指标
+- Loss 应呈现下降趋势（训练有效）
+
+运行 `python main.py --compare` 将看到：
+- AMP 与 FP32 的逐步骤对比
+- 最终汇总加速比和显存节省百分比
